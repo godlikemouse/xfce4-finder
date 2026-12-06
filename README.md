@@ -17,13 +17,15 @@ Smart and intuitive application finder, complete with theme and customization su
 - Supports CONTROL_KEY + ENTER_KEY for domain name completion *(ie. google => www.google.com, google.com => www.google.com, www.google => www.google.com)*.
 
 ## Customizable Settings <a name="customizable-settings"></a>
-Application settings can be controlled using xfconf-query.
+Click the gear in the search field or hold **Ctrl** and press the **comma** key (**,**) to open Finder Settings.
+Click **Save**, then reopen Finder to apply the changes. The same settings are
+available through `xfconf-query`.
 
 Available settings:
 - /file-extension - defaults to ".desktop", controls the filenames to use for parsing.
 - /web-search - defaults to "https://www.google.com/#safe=on&q=%s", controls the url format to use when applying a web search, %s is replaced by the query to be used.
-- /theme = defaults to "default", controls the CSS file to use for the application *(Default location is: ~/.config/xfce4/finder/default.css)*.
-- /application-directories - defaults to /usr/share/applications and ~/.local/share/applications, specifies the directories in which to look for application files with matching /file-extension.
+- /theme - selects a CSS file by name, without the `.css` extension, from `~/.config/xfce4/finder/`. Finder uses the default theme when the selected file is missing.
+- /application-directories - defaults to /usr/share/applications, /usr/share/applications/kde4, and ~/.local/share/applications, specifies the directories in which to look for application files with matching /file-extension.
 
 List all available settings:
 
@@ -33,7 +35,7 @@ List a setting:
 
     xfconf-query -c xfce4-finder -p /web-search
 
-Change a setting:
+Change a setting manually:
 
     xfconf-query -c xfce4-finder -p /web-search -s https://www.bing.com?q=%s
 

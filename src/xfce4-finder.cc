@@ -44,9 +44,8 @@ Gtk::Image * p_search_arguments_icon = nullptr;
 Gtk::Entry * p_search_arguments = nullptr;
 Gtk::Box * p_arguments_layout = nullptr;
 std::vector<Glib::ustring> directories;
-Glib::ustring file_extension(".desktop");
-Glib::ustring web_search("https://www.google.com/#safe=on&q=%s");
-Glib::ustring theme("default");
+Glib::ustring file_extension;
+Glib::ustring web_search;
 int results_limit;
 bool verbose = false;
 Glib::ustring default_browser;
@@ -112,80 +111,59 @@ class AutocompleteColumns : public Gtk::TreeModel::ColumnRecord {
 };
 
 const Glib::ustring HOME_DIRECTORY = getenv("HOME");
+const Glib::ustring THEME_DIRECTORY = HOME_DIRECTORY + "/.config/xfce4/finder/";
 const AutocompleteColumns autocomplete_columns;
 
-//method for loading configured channel settings and writing defaults
-inline void load_channel_settings(){
+const char * const APPLICATION_DIRECTORIES_PATH = "/application-directories";
+const char * const FILE_EXTENSION_PATH = "/file-extension";
+const char * const WEB_SEARCH_PATH = "/web-search";
+const char * const THEME_PATH = "/theme";
 
-    auto p_channel = xfconf_channel_get("xfce4-finder");
+struct FinderSettings {
+    std::vector<Glib::ustring> directories = {
+        "/usr/share/applications",
+        "/usr/share/applications/kde4",
+        HOME_DIRECTORY + "/.local/share/applications"
+    };
+    Glib::ustring file_extension = ".desktop";
+    Glib::ustring web_search = "https://www.google.com/search?q=%s";
+    Glib::ustring theme = "default";
+};
 
-    //load directory settings
-    GPtrArray * p_directories = nullptr;
-    const char * APPLICATION_DIRECTORIES_PATH = "/application-directories";
+bool save_directories(XfconfChannel * channel, const std::vector<Glib::ustring>& paths){
+    std::vector<const gchar *> values;
+    for(const auto& path : paths)
+        values.push_back(path.c_str());
+    values.push_back(nullptr);
+    return xfconf_channel_set_string_list(channel, APPLICATION_DIRECTORIES_PATH, values.data());
+}
 
-    if(xfconf_channel_has_property(p_channel, APPLICATION_DIRECTORIES_PATH)){
-        p_directories = xfconf_channel_get_arrayv(p_channel, APPLICATION_DIRECTORIES_PATH);
+FinderSettings read_channel_settings(XfconfChannel * channel, bool initialize_defaults = false){
+    FinderSettings settings;
+    if(auto paths = xfconf_channel_get_string_list(channel, APPLICATION_DIRECTORIES_PATH)){
+        settings.directories.clear();
+        for(auto path = paths; *path; ++path)
+            settings.directories.emplace_back(*path);
+        g_strfreev(paths);
     }
-    else {
-        p_directories = g_ptr_array_new();
+    else if(initialize_defaults && !xfconf_channel_has_property(channel, APPLICATION_DIRECTORIES_PATH)){
+        save_directories(channel, settings.directories);
+    }
 
-        std::vector<Glib::ustring> default_directories = {
-            "/usr/share/applications",
-            "/usr/share/applications/kde4",
-            HOME_DIRECTORY + "/.local/share/applications"
-        };
-
-        for(auto iter = default_directories.begin();
-            iter < default_directories.end();
-            ++iter){
-
-            GValue * p_value = new GValue();
-            *p_value = G_VALUE_INIT;
-            g_value_init(p_value, G_TYPE_STRING);
-            g_value_set_string(p_value, (*iter).data());
-            g_ptr_array_add(p_directories, p_value);
+    auto read_string = [channel, initialize_defaults](const char * property, Glib::ustring& value){
+        if(auto stored = xfconf_channel_get_string(channel, property, nullptr)){
+            value = stored;
+            g_free(stored);
         }
+        else if(initialize_defaults && !xfconf_channel_has_property(channel, property)){
+            xfconf_channel_set_string(channel, property, value.c_str());
+        }
+    };
 
-        xfconf_channel_set_arrayv(p_channel, APPLICATION_DIRECTORIES_PATH, p_directories);
-    }
-
-    //set configured directories
-    for(int i=0; i<p_directories->len; i++){
-        Glib::ustring directory( g_value_get_string( (GValue*) g_ptr_array_index(p_directories, i) ) );
-        directories.push_back(directory);
-    }
-
-    xfconf_array_free(p_directories);
-
-    //get/set file extension
-    const char * FILE_EXTENSION_PATH = "/file-extension";
-
-    if(xfconf_channel_has_property(p_channel, FILE_EXTENSION_PATH)){
-        file_extension = xfconf_channel_get_string(p_channel, FILE_EXTENSION_PATH, file_extension.data());
-    }
-    else{
-        xfconf_channel_set_string(p_channel, FILE_EXTENSION_PATH, file_extension.data());
-    }
-
-    //get/set web search
-    const char * WEB_SEARCH_PATH = "/web-search";
-
-    if(xfconf_channel_has_property(p_channel, WEB_SEARCH_PATH)){
-        web_search = xfconf_channel_get_string(p_channel, WEB_SEARCH_PATH, web_search.data());
-    }
-    else{
-        xfconf_channel_set_string(p_channel, WEB_SEARCH_PATH, web_search.data());
-    }
-
-    //get/set theme
-    const char * THEME_PATH = "/theme";
-
-    if(xfconf_channel_has_property(p_channel, THEME_PATH)){
-        theme = xfconf_channel_get_string(p_channel, THEME_PATH, theme.data());
-    }
-    else{
-        xfconf_channel_set_string(p_channel, THEME_PATH, theme.data());
-    }
+    read_string(FILE_EXTENSION_PATH, settings.file_extension);
+    read_string(WEB_SEARCH_PATH, settings.web_search);
+    read_string(THEME_PATH, settings.theme);
+    return settings;
 }
 
 //method for replacing all occurances of a string
@@ -638,12 +616,118 @@ inline void set_icon(const Glib::RefPtr<Gdk::Pixbuf>& icon){
 
 
 
-//method for handling search text icon clicks
-void on_search_text_icon_press(Gtk::EntryIconPosition icon_position, const GdkEventButton* button){
+void show_settings(){
+    auto channel = xfconf_channel_get("xfce4-finder");
+    auto settings = read_channel_settings(channel);
 
-    if(icon_position == Gtk::ENTRY_ICON_SECONDARY){
+    Gtk::Dialog dialog("Finder Settings", *p_main_window, true);
+    dialog.set_default_size(580, 340);
+    dialog.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+    dialog.add_button("_Save", Gtk::RESPONSE_OK);
 
+    Gtk::Grid grid;
+    grid.set_border_width(12);
+    grid.set_row_spacing(8);
+    grid.set_column_spacing(12);
+    dialog.get_content_area()->pack_start(grid, Gtk::PACK_EXPAND_WIDGET);
+
+    auto add_row = [&grid](int row, const Glib::ustring& caption, Gtk::Widget& field){
+        auto label = Gtk::manage(new Gtk::Label(caption, true));
+        label->set_halign(Gtk::ALIGN_START);
+        label->set_valign(Gtk::ALIGN_START);
+        label->set_mnemonic_widget(field);
+        field.set_hexpand(true);
+        grid.attach(*label, 0, row, 1, 1);
+        grid.attach(field, 1, row, 1, 1);
+    };
+
+    Gtk::Entry extension;
+    extension.set_text(settings.file_extension);
+    add_row(0, "File _extension", extension);
+
+    Gtk::Entry search;
+    search.set_text(settings.web_search);
+    search.set_tooltip_text("Use %s where the search terms should appear.");
+    add_row(1, "_Web search URL", search);
+
+    Gtk::Entry theme_name;
+    theme_name.set_text(settings.theme);
+    theme_name.set_tooltip_text("Enter the theme filename without .css.");
+    add_row(2, "_Theme", theme_name);
+
+    Gtk::Label theme_location("Theme files are stored in " + THEME_DIRECTORY);
+    theme_location.set_xalign(0);
+    theme_location.set_selectable(true);
+    theme_location.set_line_wrap(true);
+    theme_location.set_line_wrap_mode(Pango::WRAP_WORD_CHAR);
+    grid.attach(theme_location, 1, 3, 1, 1);
+
+    Gtk::TextView paths;
+    auto saved_path_text = join(settings.directories, '\n');
+    paths.get_buffer()->set_text(saved_path_text);
+    Gtk::ScrolledWindow path_scroll;
+    path_scroll.set_shadow_type(Gtk::SHADOW_IN);
+    path_scroll.set_min_content_height(100);
+    path_scroll.set_hexpand(true);
+    path_scroll.set_vexpand(true);
+    path_scroll.add(paths);
+    auto path_label = Gtk::manage(new Gtk::Label("Application _directories\n(one per line)", true));
+    path_label->set_halign(Gtk::ALIGN_START);
+    path_label->set_valign(Gtk::ALIGN_START);
+    path_label->set_xalign(0);
+    path_label->set_mnemonic_widget(paths);
+    grid.attach(*path_label, 0, 4, 1, 1);
+    grid.attach(path_scroll, 1, 4, 1, 1);
+
+    Gtk::Label status("Changes take effect the next time you open Finder.");
+    status.set_halign(Gtk::ALIGN_START);
+    status.set_line_wrap(true);
+    grid.attach(status, 0, 5, 2, 1);
+
+    dialog.show_all_children();
+    while(dialog.run() == Gtk::RESPONSE_OK){
+        const auto path_text = paths.get_buffer()->get_text();
+        std::vector<Glib::ustring> updated_paths;
+        for(const auto& path : split(path_text, '\n')){
+            if(!path.empty())
+                updated_paths.push_back(path);
+        }
+        if(path_text != saved_path_text && updated_paths.empty()){
+            status.set_text("Enter at least one application directory.");
+            paths.grab_focus();
+            continue;
+        }
+
+        // Leave untouched properties alone, including changes made by xfconf-query.
+        bool saved = true;
+        auto save_string = [&](const char * property, Glib::ustring& original, const Glib::ustring& updated){
+            if(original == updated)
+                return;
+            if(xfconf_channel_set_string(channel, property, updated.c_str()))
+                original = updated;
+            else
+                saved = false;
+        };
+        if(path_text != saved_path_text){
+            if(save_directories(channel, updated_paths))
+                saved_path_text = path_text;
+            else
+                saved = false;
+        }
+        save_string(FILE_EXTENSION_PATH, settings.file_extension, extension.get_text());
+        save_string(WEB_SEARCH_PATH, settings.web_search, search.get_text());
+        save_string(THEME_PATH, settings.theme, theme_name.get_text());
+
+        if(saved)
+            break;
+
+        status.set_text("Some settings could not be saved. Check whether the Xfconf properties are locked, then retry.");
     }
+}
+
+void on_search_text_icon_press(Gtk::EntryIconPosition icon_position, const GdkEventButton*){
+    if(icon_position == Gtk::ENTRY_ICON_SECONDARY)
+        show_settings();
 }
 
 //method for handling parsing errors
@@ -848,6 +932,11 @@ bool on_search_arguments_key_press(const GdkEventKey * key_event){
 
 //handle main window keypress events
 bool on_search_text_key_press(const GdkEventKey * key_event){
+
+    if(key_event->state & Gdk::CONTROL_MASK && key_event->keyval == GDK_KEY_comma){
+        show_settings();
+        return true;
+    }
 
     //auto add www.<value>.com on control + enter
     if(key_event->state & Gdk::CONTROL_MASK && key_event->keyval == GDK_KEY_Return){
@@ -1189,12 +1278,12 @@ void on_search_text_change(){
 }
 
 //method for applying a css file
-void apply_css(const Glib::ustring css_file){
+void apply_css(const Glib::ustring& css_file){
     Glib::RefPtr<Gtk::CssProvider> p_css_provider = Gtk::CssProvider::create();
     Glib::RefPtr<Gtk::StyleContext> p_style_context = Gtk::StyleContext::create();
     p_css_provider->signal_parsing_error().connect( sigc::ptr_fun(&on_parsing_error) );
 
-    if(p_css_provider->load_from_path(css_file)){
+    if(css_file.empty() ? p_css_provider->load_from_data(DEFAULT_CSS) : p_css_provider->load_from_path(css_file)){
         Glib::RefPtr<Gdk::Screen> screen = p_main_window->get_screen();
         p_style_context->add_provider_for_screen(screen, p_css_provider, GTK_STYLE_PROVIDER_PRIORITY_USER);
     }
@@ -1279,12 +1368,8 @@ int main(int argc, char ** argv){
     p_builder->get_widget("SearchIcon", p_search_icon);
     p_builder->get_widget("SearchArgumentsIcon", p_search_arguments_icon);
 
-    //settings icon lookup
-    try{
-        //Glib::RefPtr<Gdk::Pixbuf> icon = get_theme_icon("applications-system");
-        //p_search_text->set_icon_from_pixbuf(icon, Gtk::ENTRY_ICON_SECONDARY);
-    }
-    catch(Glib::Error& ex){}
+    p_search_text->set_icon_from_icon_name("preferences-system-symbolic", Gtk::ENTRY_ICON_SECONDARY);
+    p_search_text->set_icon_tooltip_text("Finder Settings (Ctrl + comma)", Gtk::ENTRY_ICON_SECONDARY);
 
     p_builder->get_widget("ArgumentsLayout", p_arguments_layout);
 
@@ -1315,30 +1400,26 @@ int main(int argc, char ** argv){
     Glib::RefPtr<Gtk::TreeSelection> p_tree_selection = p_autocomplete->get_selection();
     p_tree_selection->signal_changed().connect( sigc::ptr_fun(&on_tree_selection_changed) );
 
+    const auto settings = read_channel_settings(xfconf_channel_get("xfce4-finder"), true);
+    directories = settings.directories;
+    file_extension = settings.file_extension;
+    web_search = settings.web_search;
+
     //add css support
-    Glib::ustring finder_directory = HOME_DIRECTORY + "/.config/xfce4/finder/";
-    Glib::ustring css_file = finder_directory + theme + ".css";
+    Glib::ustring css_file = THEME_DIRECTORY + settings.theme + ".css";
 
-    if(file_exists(css_file)){
-        apply_css(css_file);
+    if(!file_exists(css_file)){
+        css_file = THEME_DIRECTORY + "default.css";
+        if(!file_exists(css_file) && g_mkdir_with_parents(THEME_DIRECTORY.c_str(), 0755) == 0)
+            write_file(css_file, pretty_print_css(DEFAULT_CSS));
     }
-    else {
-        //install default CSS
-        if(!file_exists(finder_directory))
-            mkdir(finder_directory.data(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
-
-        write_file(css_file, pretty_print_css(DEFAULT_CSS));
-        apply_css(css_file);
-    }
+    apply_css(file_exists(css_file) ? css_file : Glib::ustring());
 
     //use custom css
     CustomCss css;
     results_limit = css.results_property.get_value();
     p_main_window->resize(css.width_property.get_value(), css.height_property.get_value());
     p_main_window->set_position(Gtk::WIN_POS_CENTER_ALWAYS);
-
-    //load default configuration settings
-    load_channel_settings();
 
     //run main application
 	p_application->run(*p_main_window);
