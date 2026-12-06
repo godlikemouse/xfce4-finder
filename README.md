@@ -18,13 +18,13 @@ Smart and intuitive application finder, complete with theme and customization su
 
 ## Customizable Settings <a name="customizable-settings"></a>
 Click the gear in the search field or hold **Ctrl** and press the **comma** key (**,**) to open Finder Settings.
-Click **Save**, then reopen Finder to apply the changes. The same settings are
+Themes preview immediately. Click **Save** to keep the theme or **Cancel** to restore the previous theme. Reopen Finder to apply other saved changes. The same settings are
 available through `xfconf-query`.
 
 Available settings:
 - /file-extension - defaults to ".desktop", controls the filenames to use for parsing.
 - /web-search - defaults to "https://www.google.com/#safe=on&q=%s", controls the url format to use when applying a web search, %s is replaced by the query to be used.
-- /theme - selects a CSS file by name, without the `.css` extension, from `~/.config/xfce4/finder/`. Finder uses the default theme when the selected file is missing.
+- /theme - selects a CSS file by name, without the `.css` extension, from your personal theme directory or the shared directory installed by the package. Finder checks `~/.config/xfce4/finder/` first and uses the default theme if the selected file is missing. The Settings dialog shows both directories.
 - /application-directories - defaults to /usr/share/applications, /usr/share/applications/kde4, and ~/.local/share/applications, specifies the directories in which to look for application files with matching /file-extension.
 
 List all available settings:

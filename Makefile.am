@@ -10,8 +10,11 @@ glade.h:
 default-css.h:
 	$(srcdir)/scripts/build-default-css-h
 
+themedir = $(datadir)/xfce4-finder
+dist_theme_DATA = $(patsubst $(srcdir)/%,%,$(wildcard $(srcdir)/css/*.css))
+
 bin_PROGRAMS = xfce4-finder
-xfce4_finder_CPPFLAGS = $(GTKMM_CFLAGS) $(XFCONF_CFLAGS) $(GARCON_CFLAGS) $(LIBXFCE4UTIL_CFLAGS) $(LIBXFCE4UI_CFLAGS) $(GLIB_CFLAGS) $(GIO_CFLAGS)
+xfce4_finder_CPPFLAGS = $(GTKMM_CFLAGS) $(XFCONF_CFLAGS) $(GARCON_CFLAGS) $(LIBXFCE4UTIL_CFLAGS) $(LIBXFCE4UI_CFLAGS) $(GLIB_CFLAGS) $(GIO_CFLAGS) -DTHEME_DATA_DIRECTORY='"$(themedir)"'
 xfce4_finder_LDADD = $(GTKMM_LIBS) $(XFCONF_LIBS) $(GARCON_LIBS) $(LIBXFCE4UTIL_LIBS) $(LIBXFCE4_LIBS) $(GLIB_LIBS) $(GIO_LIBS)
 xfce4_finder_SOURCES = config.h \
 src/glade.h \

@@ -15,6 +15,7 @@
 #endif
 
 #include <iostream>
+#include <set>
 #include <unordered_map>
 #include <gtkmm.h>
 #include <gdk/gdkkeysyms.h>
@@ -47,6 +48,8 @@ std::vector<Glib::ustring> directories;
 Glib::ustring file_extension;
 Glib::ustring web_search;
 int results_limit;
+Glib::RefPtr<Gtk::CssProvider> active_css_provider;
+Glib::ustring active_theme = "default";
 bool verbose = false;
 Glib::ustring default_browser;
 Glib::ustring default_browser_icon;
@@ -178,17 +181,6 @@ inline Glib::ustring replace_all(const Glib::ustring& haystack, const Glib::ustr
     }
 
     return str;
-}
-
-//method for beautifying the default css file
-inline Glib::ustring pretty_print_css(const Glib::ustring& content){
-
-    Glib::ustring c = content;
-    c = replace_all(c, "}", "}\n\n");
-    c = replace_all(c, "{", "{\n");
-    c = replace_all(c, ";", ";\n");
-
-    return c;
 }
 
 //method for splitting a string from a delimiter
@@ -419,17 +411,6 @@ inline bool file_exists(const Glib::ustring filename) {
     return false;
 }
 
-//method for writing to a file
-inline bool write_file(const Glib::ustring filename, const Glib::ustring contents){
-    if(FILE *file = fopen(filename.data(), "w")) {
-        fputs(contents.data(), file);
-        fclose(file);
-        return true;
-    }
-
-    return false;
-}
-
 //method for executing a command and retrieving the output
 Glib::ustring passthru(const Glib::ustring& cmd) {
     char buffer[128];
@@ -616,6 +597,32 @@ inline void set_icon(const Glib::RefPtr<Gdk::Pixbuf>& icon){
 
 
 
+Glib::RefPtr<Gtk::CssProvider> load_theme(const Glib::ustring& theme);
+void apply_theme(const Glib::ustring& theme, const Glib::RefPtr<Gtk::CssProvider>& provider);
+
+std::set<Glib::ustring> available_themes(){
+    std::set<Glib::ustring> themes = {"default"};
+    for(const auto& directory : {THEME_DIRECTORY, Glib::ustring(THEME_DATA_DIRECTORY)}){
+        auto files = g_dir_open(directory.c_str(), 0, nullptr);
+        if(!files)
+            continue;
+
+        while(auto name = g_dir_read_name(files)){
+            if(g_str_has_suffix(name, ".css") && g_file_test(
+                Glib::build_filename(directory, name).c_str(), G_FILE_TEST_IS_REGULAR)){
+                if(auto label = g_filename_to_utf8(name, -1, nullptr, nullptr, nullptr)){
+                    Glib::ustring theme(label);
+                    g_free(label);
+                    if(theme.size() > 4)
+                        themes.insert(theme.substr(0, theme.size() - 4));
+                }
+            }
+        }
+        g_dir_close(files);
+    }
+    return themes;
+}
+
 void show_settings(){
     auto channel = xfconf_channel_get("xfce4-finder");
     auto settings = read_channel_settings(channel);
@@ -650,12 +657,17 @@ void show_settings(){
     search.set_tooltip_text("Use %s where the search terms should appear.");
     add_row(1, "_Web search URL", search);
 
-    Gtk::Entry theme_name;
-    theme_name.set_text(settings.theme);
-    theme_name.set_tooltip_text("Enter the theme filename without .css.");
-    add_row(2, "_Theme", theme_name);
+    const auto original_theme = active_theme;
+    const auto original_provider = active_css_provider;
+    Gtk::ComboBoxText theme_selector;
+    for(const auto& theme : available_themes())
+        theme_selector.append(theme, theme);
+    if(!theme_selector.set_active_id(original_theme))
+        theme_selector.set_active_id("default");
+    add_row(2, "_Theme", theme_selector);
 
-    Gtk::Label theme_location("Theme files are stored in " + THEME_DIRECTORY);
+    Gtk::Label theme_location("Personal themes are loaded from " + THEME_DIRECTORY +
+                              "\nBundled themes are loaded from " + THEME_DATA_DIRECTORY);
     theme_location.set_xalign(0);
     theme_location.set_selectable(true);
     theme_location.set_line_wrap(true);
@@ -679,10 +691,26 @@ void show_settings(){
     grid.attach(*path_label, 0, 4, 1, 1);
     grid.attach(path_scroll, 1, 4, 1, 1);
 
-    Gtk::Label status("Changes take effect the next time you open Finder.");
+    const Glib::ustring settings_hint = "Themes preview immediately. Other settings take effect when you reopen Finder.";
+    Gtk::Label status(settings_hint);
     status.set_halign(Gtk::ALIGN_START);
     status.set_line_wrap(true);
     grid.attach(status, 0, 5, 2, 1);
+
+    bool theme_changed = false;
+    theme_selector.signal_changed().connect([&]{
+        const auto selected = theme_selector.get_active_id();
+        const auto provider = load_theme(selected);
+        theme_changed = true;
+        dialog.set_response_sensitive(Gtk::RESPONSE_OK, static_cast<bool>(provider));
+        if(provider){
+            apply_theme(selected, provider);
+            status.set_text(settings_hint);
+        }
+        else{
+            status.set_text("Could not load this theme. Choose another theme or cancel.");
+        }
+    });
 
     dialog.show_all_children();
     while(dialog.run() == Gtk::RESPONSE_OK){
@@ -716,13 +744,16 @@ void show_settings(){
         }
         save_string(FILE_EXTENSION_PATH, settings.file_extension, extension.get_text());
         save_string(WEB_SEARCH_PATH, settings.web_search, search.get_text());
-        save_string(THEME_PATH, settings.theme, theme_name.get_text());
+        if(saved && theme_changed)
+            save_string(THEME_PATH, settings.theme, active_theme);
 
         if(saved)
-            break;
+            return;
 
         status.set_text("Some settings could not be saved. Check whether the Xfconf properties are locked, then retry.");
     }
+    if(active_css_provider != original_provider)
+        apply_theme(original_theme, original_provider);
 }
 
 void on_search_text_icon_press(Gtk::EntryIconPosition icon_position, const GdkEventButton*){
@@ -734,7 +765,8 @@ void on_search_text_icon_press(Gtk::EntryIconPosition icon_position, const GdkEv
 void on_parsing_error(const Glib::RefPtr<const Gtk::CssSection>& section, const Glib::Error& error){
     std::cerr << "CSS Parsing Error: " << error.what() << std::endl;
     if (section){
-        std::cerr << "file: " << section->get_file()->get_uri() << std::endl;
+        if(auto file = section->get_file())
+            std::cerr << "file: " << file->get_uri() << std::endl;
         std::cerr << "line: (" << section->get_start_line()+1
             << ", " << section->get_end_line()+1 << ")" << std::endl;
         std::cerr << "position: (" << section->get_start_position()
@@ -1277,16 +1309,54 @@ void on_search_text_change(){
     }
 }
 
-//method for applying a css file
-void apply_css(const Glib::ustring& css_file){
-    Glib::RefPtr<Gtk::CssProvider> p_css_provider = Gtk::CssProvider::create();
-    Glib::RefPtr<Gtk::StyleContext> p_style_context = Gtk::StyleContext::create();
-    p_css_provider->signal_parsing_error().connect( sigc::ptr_fun(&on_parsing_error) );
+Glib::ustring find_theme_file(const Glib::ustring& theme){
+    const auto filename = Glib::filename_from_utf8(theme) + ".css";
+    const auto user_file = THEME_DIRECTORY + filename;
+    if(file_exists(user_file))
+        return user_file;
 
-    if(css_file.empty() ? p_css_provider->load_from_data(DEFAULT_CSS) : p_css_provider->load_from_path(css_file)){
-        Glib::RefPtr<Gdk::Screen> screen = p_main_window->get_screen();
-        p_style_context->add_provider_for_screen(screen, p_css_provider, GTK_STYLE_PROVIDER_PRIORITY_USER);
+    const auto installed_file = Glib::build_filename(THEME_DATA_DIRECTORY, filename);
+    if(file_exists(installed_file))
+        return installed_file;
+
+    return {};
+}
+
+Glib::RefPtr<Gtk::CssProvider> load_theme_css(const Glib::ustring& file){
+    auto provider = Gtk::CssProvider::create();
+    provider->signal_parsing_error().connect(sigc::ptr_fun(&on_parsing_error));
+    if(file.empty() ? provider->load_from_data(DEFAULT_CSS) : provider->load_from_path(file))
+        return provider;
+    return {};
+}
+
+Glib::RefPtr<Gtk::CssProvider> load_theme(const Glib::ustring& theme){
+    try{
+        const auto file = find_theme_file(theme);
+        if(!file.empty() || theme == "default")
+            return load_theme_css(file);
     }
+    catch(const Glib::Error& error){
+        std::cerr << "Could not load theme " << theme << ": " << error.what() << std::endl;
+    }
+    return {};
+}
+
+void apply_theme(const Glib::ustring& theme, const Glib::RefPtr<Gtk::CssProvider>& provider){
+    auto screen = p_main_window->get_screen();
+    if(active_css_provider)
+        Gtk::StyleContext::remove_provider_for_screen(screen, active_css_provider);
+    if(provider)
+        Gtk::StyleContext::add_provider_for_screen(screen, provider, GTK_STYLE_PROVIDER_PRIORITY_USER);
+    active_css_provider = provider;
+    active_theme = theme;
+
+    static CustomCss css;
+    const int previous_limit = results_limit;
+    results_limit = css.results_property.get_value();
+    p_main_window->resize(css.width_property.get_value(), css.height_property.get_value());
+    if(results_limit != previous_limit && !p_search_text->get_text().empty())
+        on_search_text_change();
 }
 
 //method for displaying command line help
@@ -1405,20 +1475,16 @@ int main(int argc, char ** argv){
     file_extension = settings.file_extension;
     web_search = settings.web_search;
 
-    //add css support
-    Glib::ustring css_file = THEME_DIRECTORY + settings.theme + ".css";
-
-    if(!file_exists(css_file)){
-        css_file = THEME_DIRECTORY + "default.css";
-        if(!file_exists(css_file) && g_mkdir_with_parents(THEME_DIRECTORY.c_str(), 0755) == 0)
-            write_file(css_file, pretty_print_css(DEFAULT_CSS));
+    auto theme = settings.theme;
+    auto provider = load_theme(theme);
+    if(!provider && theme != "default"){
+        theme = "default";
+        provider = load_theme(theme);
     }
-    apply_css(file_exists(css_file) ? css_file : Glib::ustring());
+    if(!provider)
+        provider = load_theme_css({});
+    apply_theme(theme, provider);
 
-    //use custom css
-    CustomCss css;
-    results_limit = css.results_property.get_value();
-    p_main_window->resize(css.width_property.get_value(), css.height_property.get_value());
     p_main_window->set_position(Gtk::WIN_POS_CENTER_ALWAYS);
 
     //run main application
